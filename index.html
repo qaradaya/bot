@@ -44,7 +44,9 @@
             text-align: center;
             margin-bottom: 20px;
         }
-        .price-box .price { font-size: 2.5em; font-weight: bold; color: #0f9; }
+        .price-box .price { font-size: 2.5em; font-weight: bold; color: #0f9; transition: color 0.3s; }
+        .price-up { color: #0f9 !important; }
+        .price-down { color: #f66 !important; }
         
         .grid {
             display: grid;
@@ -78,6 +80,12 @@
             text-align: center;
             margin-bottom: 20px;
             display: none;
+            animation: pulse 1.5s infinite;
+        }
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(233, 69, 96, 0.7); }
+            70% { box-shadow: 0 0 0 15px rgba(233, 69, 96, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(233, 69, 96, 0); }
         }
         .signal-box .signal-type { font-size: 3em; font-weight: 900; }
         
@@ -88,7 +96,7 @@
             margin-bottom: 20px;
         }
         .settings label { display: block; margin: 10px 0 5px; font-size: 0.9em; }
-        .settings input[type="range"] { width: 100%; }
+        .settings input[type="range"] { width: 100%; cursor: pointer; }
         
         .log {
             background: #16213e;
@@ -100,7 +108,7 @@
         }
         .log .entry {
             padding: 8px;
-            border-bottom: 1px solid #333;
+            border-bottom: 1px solid #2a2a4a;
         }
     </style>
 </head>
@@ -112,12 +120,12 @@
     </div>
 
     <div class="status-bar">
-        الحالة: <span class="status-dot" id="statusDot"></span> <span id="statusText">جاري التحميل...</span>
+        الحالة: <span class="status-dot" id="statusDot"></span> <span id="statusText">جاري الاتصال بالسيرفر...</span>
         | الإشارات اليوم: <strong id="signalCount">0</strong>/<span id="maxDisplay">3</span>
     </div>
 
     <div class="price-box">
-        <div style="font-size:0.9em;opacity:0.6;">السعر الحالي</div>
+        <div style="font-size:0.9em;opacity:0.6;">السعر الحالي (V10)</div>
         <div class="price" id="price">--</div>
     </div>
 
@@ -139,38 +147,43 @@
     </div>
 
     <div class="signal-box" id="signalBox">
-        <div style="font-size:1.5em;">🚨 إشارة تداول</div>
+        <div style="font-size:1.5em;">🚨 إشارة تداول جاهزة</div>
         <div class="signal-type" id="signalType"></div>
         <div style="margin:10px 0;">Z: <strong id="signalZ"></strong> | السعر: <strong id="signalPrice"></strong></div>
-        <div>⏳ الدخول مع بداية الشمعة القادمة</div>
-        <button onclick="dismissSignal()" style="margin-top:15px;padding:10px 30px;background:#e94560;color:#fff;border:none;border-radius:8px;font-size:1em;cursor:pointer;">تم التنفيذ</button>
+        <div>⏳ يرجى الدخول الآن أو مع بداية الشمعة القادمة</div>
+        <button onclick="dismissSignal()" style="margin-top:15px;padding:10px 30px;background:#e94560;color:#fff;border:none;border-radius:8px;font-size:1em;cursor:pointer;">تم التنفيذ / إخفاء</button>
     </div>
 
     <div class="settings">
-        <label>حد Z-Score: <span id="thresholdValue">2.5</span></label>
-        <input type="range" min="1.5" max="3.5" step="0.1" value="2.5" id="thresholdSlider" oninput="updateThreshold()">
+        <label>حد Z-Score للمخاطرة: <span id="thresholdValue">2.5</span></label>
+        <input type="range" min="1.5" max="4.0" step="0.1" value="2.5" id="thresholdSlider" oninput="updateThreshold()">
         
-        <label>الحد الأقصى للإشارات: <span id="maxValue">3</span></label>
-        <input type="range" min="1" max="5" step="1" value="3" id="maxSlider" oninput="updateMax()">
+        <label>الحد الأقصى للإشارات اليومية: <span id="maxValue">3</span></label>
+        <input type="range" min="1" max="10" step="1" value="3" id="maxSlider" oninput="updateMax()">
     </div>
 
     <div class="log">
-        <strong>📋 سجل الإشارات</strong>
+        <strong>📋 سجل الإشارات والأحداث</strong>
         <div id="logEntries"></div>
     </div>
 
     <script>
+        // --- الإعدادات والمتغيرات ---
         let prices = [];
+        const PERIOD = 20; // فترة الحساب للمتوسط والانحراف
         let zThreshold = 2.5;
         let maxSignals = 3;
         let signalCount = 0;
         let signalActive = false;
         let lastDay = new Date().getDate();
+        let currentPrice = 0;
         
+        // --- تحديث واجهة الإعدادات ---
         function updateThreshold() {
             zThreshold = parseFloat(document.getElementById('thresholdSlider').value);
             document.getElementById('thresholdValue').textContent = zThreshold;
             document.getElementById('thresholdDisplay').textContent = zThreshold;
+            checkSignal(); // إعادة التحقق عند تغيير الإعدادات
         }
         
         function updateMax() {
@@ -179,120 +192,190 @@
             document.getElementById('maxDisplay').textContent = maxSignals;
         }
         
+        // --- دوال مساعدة ---
         function setStatus(connected) {
             const dot = document.getElementById('statusDot');
             const text = document.getElementById('statusText');
             dot.className = 'status-dot ' + (connected ? 'connected' : 'error');
-            text.textContent = connected ? 'متصل' : 'خطأ في الاتصال';
+            text.textContent = connected ? 'متصل' : 'خطأ في الاتصال / إعادة محاولة';
         }
         
         function addLog(msg) {
             const div = document.createElement('div');
             div.className = 'entry';
             div.textContent = new Date().toLocaleTimeString('ar-SA') + ' - ' + msg;
-            document.getElementById('logEntries').insertBefore(div, document.getElementById('logEntries').firstChild);
+            const logContainer = document.getElementById('logEntries');
+            logContainer.insertBefore(div, logContainer.firstChild);
         }
         
+        // --- العمليات الحسابية ---
         function calcSMA(data, period) {
-            if (data.length < period) return 0;
-            return data.slice(-period).reduce((a, b) => a + b, 0) / period;
+            if (data.length < period) return null;
+            const slice = data.slice(-period);
+            return slice.reduce((a, b) => a + b, 0) / period;
         }
         
         function calcStdDev(data, period) {
-            if (data.length < period) return 0;
+            if (data.length < period) return null;
             const sma = calcSMA(data, period);
             const slice = data.slice(-period);
-            return Math.sqrt(slice.reduce((sum, v) => sum + (v - sma) ** 2, 0) / period);
+            const variance = slice.reduce((sum, v) => sum + Math.pow(v - sma, 2), 0) / period;
+            return Math.sqrt(variance);
         }
-        
+
+        // --- التعامل مع الإشارات ---
         function dismissSignal() {
             document.getElementById('signalBox').style.display = 'none';
             signalActive = false;
         }
-        
-        async function fetchData() {
+
+        function triggerSignal(zValue, type) {
+            if (signalActive || signalCount >= maxSignals) return;
+
+            document.getElementById('signalBox').style.display = 'block';
+            document.getElementById('signalType').textContent = type;
+            document.getElementById('signalZ').textContent = zValue.toFixed(3);
+            document.getElementById('signalPrice').textContent = currentPrice.toFixed(4);
+            
+            signalActive = true;
+            signalCount++;
+            document.getElementById('signalCount').textContent = signalCount;
+            
+            addLog(type + ' | السعر: ' + currentPrice.toFixed(4) + ' | Z: ' + zValue.toFixed(3));
+            
+            // تشغيل صوت التنبيه
             try {
-                // استخدام proxy مجاني لتجاوز CORS
-                const proxy = 'https://api.allorigins.win/raw?url=';
-                const apiUrl = 'https://api.deriv.com/v1/candles';
-                
-                const now = Math.floor(Date.now() / 1000);
-                const response = await fetch(proxy + encodeURIComponent(apiUrl), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        ticks_history: '1HZ10V',
-                        granularity: 60,
-                        count: 50,
-                        end: now - 60,
-                        style: 'candles'
-                    })
-                });
-                
-                const data = await response.json();
-                
-                if (data.candles && data.candles.length > 20) {
-                    prices = data.candles.map(c => c.close);
-                    const close = prices[prices.length - 1];
-                    const sma = calcSMA(prices, 20);
-                    const stddev = calcStdDev(prices, 20);
-                    const z = stddev > 0 ? (close - sma) / stddev : 0;
-                    
-                    document.getElementById('price').textContent = close.toFixed(4);
-                    document.getElementById('sma').textContent = sma.toFixed(4);
-                    document.getElementById('stddev').textContent = stddev.toFixed(4);
-                    document.getElementById('zscore').textContent = z.toFixed(3);
-                    document.getElementById('zscore').style.color = Math.abs(z) > zThreshold ? '#e94560' : '#0f9';
-                    
-                    // التحقق من اليوم الجديد
-                    const today = new Date().getDate();
-                    if (today !== lastDay) {
-                        lastDay = today;
-                        signalCount = 0;
-                        document.getElementById('signalCount').textContent = '0';
-                        addLog('📅 يوم جديد');
-                    }
-                    
-                    // إشارة
-                    if (Math.abs(z) > zThreshold && !signalActive && signalCount < maxSignals) {
-                        const dir = z > 0 ? '🔴 PUT (بيع)' : '🟢 CALL (شراء)';
-                        document.getElementById('signalBox').style.display = 'block';
-                        document.getElementById('signalType').textContent = dir;
-                        document.getElementById('signalZ').textContent = z.toFixed(3);
-                        document.getElementById('signalPrice').textContent = close.toFixed(4);
-                        
-                        signalActive = true;
-                        signalCount++;
-                        document.getElementById('signalCount').textContent = signalCount;
-                        
-                        addLog(dir + ' | ' + close.toFixed(4) + ' | Z:' + z.toFixed(3));
-                        
-                        // صوت
-                        try {
-                            const ctx = new (window.AudioContext || window.webkitAudioContext)();
-                            const osc = ctx.createOscillator();
-                            osc.connect(ctx.destination);
-                            osc.frequency.value = 800;
-                            osc.start();
-                            setTimeout(() => osc.stop(), 300);
-                        } catch(e) {}
-                        
-                        setTimeout(dismissSignal, 30000);
-                    }
-                    
-                    setStatus(true);
-                } else {
-                    setStatus(false);
-                }
-            } catch (e) {
-                setStatus(false);
-                console.error(e);
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = ctx.createOscillator();
+                osc.connect(ctx.destination);
+                osc.frequency.value = type.includes('شراء') ? 1000 : 600; // صوت مختلف للبيع والشراء
+                osc.start();
+                setTimeout(() => osc.stop(), 400);
+            } catch(e) { console.log("الصوت غير مدعوم أو محظور من المتصفح"); }
+            
+            // إخفاء الإشارة تلقائياً بعد دقيقة
+            setTimeout(dismissSignal, 60000);
+        }
+
+        function checkDayReset() {
+            const today = new Date().getDate();
+            if (today !== lastDay) {
+                lastDay = today;
+                signalCount = 0;
+                document.getElementById('signalCount').textContent = '0';
+                addLog('📅 بداية يوم جديد - تم تصفير العداد');
             }
         }
+
+        function checkSignal() {
+            if (prices.length < PERIOD) return;
+
+            const sma = calcSMA(prices, PERIOD);
+            const stddev = calcStdDev(prices, PERIOD);
+            
+            if (sma === null || stddev === null || stddev === 0) return;
+
+            const z = (currentPrice - sma) / stddev;
+            
+            // تحديث الواجهة بالقيم
+            document.getElementById('sma').textContent = sma.toFixed(4);
+            document.getElementById('stddev').textContent = stddev.toFixed(4);
+            
+            const zEl = document.getElementById('zscore');
+            zEl.textContent = z.toFixed(3);
+            zEl.style.color = Math.abs(z) > zThreshold ? '#e94560' : '#0f9';
+
+            checkDayReset();
+
+            // إطلاق الإشارة إذا تجاوزت الحد
+            if (Math.abs(z) > zThreshold && !signalActive && signalCount < maxSignals) {
+                const dir = z > 0 ? '🔴 PUT (بيع)' : '🟢 CALL (شراء)';
+                triggerSignal(z, dir);
+            }
+        }
+
+        // --- الاتصال عبر WebSocket ---
+        let ws;
+        function connectWebSocket() {
+            addLog('🔄 جاري الاتصال بخوادم Deriv...');
+            // استخدام واجهة برمجة Deriv الرسمية (App ID 1089 هو ID عام للاختبار/المفتوح)
+            ws = new WebSocket('wss://ws.binaryws.com/websockets/v3?app_id=1089');
+
+            ws.onopen = function() {
+                setStatus(true);
+                addLog('✅ تم الاتصال بنجاح!');
+                
+                // طلب تاريخ الشموع (للحصول على بيانات الـ 20 شمعة السابقة للتحليل الأولي)
+                ws.send(JSON.stringify({
+                    ticks_history: "R_10", // Volatility 10 Index
+                    adjust_start_time: 1,
+                    count: PERIOD + 5,
+                    end: "latest",
+                    start: 1,
+                    style: "ticks" // جلب التيكس كبداية لتكوين الأسعار
+                }));
+
+                // الاشتراك في الأسعار الحية (Real-time ticks)
+                ws.send(JSON.stringify({
+                    ticks: "R_10",
+                    subscribe: 1
+                }));
+            };
+
+            ws.onmessage = function(msg) {
+                const response = JSON.parse(msg.data);
+
+                // معالجة البيانات التاريخية (لتهيئة المصفوفة)
+                if (response.msg_type === 'history') {
+                    if (response.history && response.history.prices) {
+                        prices = response.history.prices.slice(-(PERIOD)); // أخذ آخر 20 سعر
+                        addLog(`تم تحميل ${prices.length} أسعار تاريخية.`);
+                    }
+                }
+
+                // معالجة الأسعار الحية (Tick Data)
+                if (response.msg_type === 'tick') {
+                    const priceBox = document.getElementById('price');
+                    const newPrice = response.tick.quote;
+                    
+                    // تأثير لوني بسيط عند تغير السعر
+                    if (newPrice > currentPrice) {
+                        priceBox.className = 'price price-up';
+                    } else if (newPrice < currentPrice) {
+                        priceBox.className = 'price price-down';
+                    }
+                    setTimeout(() => { priceBox.className = 'price'; }, 300);
+
+                    currentPrice = newPrice;
+                    priceBox.textContent = currentPrice.toFixed(4);
+
+                    // إضافة السعر الجديد للمصفوفة وإزالة الأقدم (للحفاظ على حجم 20)
+                    prices.push(currentPrice);
+                    if (prices.length > PERIOD) {
+                        prices.shift(); 
+                    }
+
+                    // إجراء الحسابات بعد تحديث السعر
+                    checkSignal();
+                }
+            };
+
+            ws.onclose = function() {
+                setStatus(false);
+                addLog('❌ انقطع الاتصال. جاري إعادة المحاولة خلال 5 ثوانٍ...');
+                setTimeout(connectWebSocket, 5000);
+            };
+
+            ws.onerror = function(err) {
+                console.error("WebSocket Error: ", err);
+                setStatus(false);
+            };
+        }
+
+        // --- بدء التشغيل ---
+        addLog('🚀 بدء تهيئة الروبوت...');
+        connectWebSocket();
         
-        fetchData();
-        setInterval(fetchData, 10000);
-        addLog('🚀 بدء التشغيل...');
     </script>
 </body>
 </html>
